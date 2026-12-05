@@ -6,7 +6,9 @@ New launches are scored on the mean daily level over their actual days since rel
 
 ## Local grade (v2)
 
-`grade-local` on the kit's 13 public examples: **100/100 points, 13/13 cases pass** (v1: 92/100, 12/13 — the normal week p06 failed at 0.271; v2 scores 0.598 there with 4 of its 7 breakouts picked). Per-case scores: ex1 1.000, p01 0.613, p02 0.613, p03 0.765, p04 0.553, p05 0.433, p06 0.598, p07 0.555, p08 0.791, p09 0.845, p10–p12 1.000 (empty lists). Deterministic (grade-local's regrade reproduces byte for byte); one case runs in ~0.2 s, well under the 2 s cap.
+`grade-local` on the kit's 13 public examples: **100/100 points, 13/13 cases pass** (v1: 92/100, 12/13 — the normal week p06 failed at 0.271; v2 scores 0.598 there with 4 of its 7 breakouts picked). Per-case scores: ex1 1.000, p01 0.613, p02 0.613, p03 0.765, p04 0.553, p05 0.550, p06 0.598, p07 0.555, p08 0.791, p09 0.845, p10–p12 1.000 (empty lists). Deterministic (grade-local's regrade reproduces byte for byte); one case runs in ~0.2 s, well under the 2 s cap.
+
+V2 fix (5 Dec ~22:20 WAT, two improvement edits to main.ts, re-graded 100/100, 13/13, zero regressions): (1) a marginal swap in non-viral weeks — a reserved fresh slot no longer displaces a sustained grower that scores above the weakest fresh pick in the list (p05 0.433 → 0.550: g53640 and g89107 swap in for g50598 and g86127); viral weeks are exempt, since their 10-rank cap makes the reservation free — the unrestricted swap regressed p09 0.845 → 0.779 and was narrowed. (2) A spiked game is now scored on the median of its last three clean days rather than the whole clean series, so the rate reflects where the game was heading when the spike hit; no public case changes.
 
 ## Run
 

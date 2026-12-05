@@ -45,7 +45,10 @@
 //     (one fresh pick beside a single grower is still free — the list
 //     stays no longer than the number of breakouts). Viral weeks are
 //     exempt: with 11-18 breakouts the denominator is already capped at
-//     10 ranks, so the reserved slots cost nothing there.
+//     10 ranks, so the reserved slots cost nothing there. A reserved slot
+//     still must not displace a clearly stronger sustained grower: after
+//     the fresh picks are placed, any smooth pick left out that scores
+//     above the weakest fresh pick in the list swaps in for it.
 //   * Games released 7 days ago or less are scored as new launches even
 //     when they show 6-7 days of apparent growth: that growth is launch
 //     ramp, not sustained growth — in the 12 practice weeks none of the
@@ -329,7 +332,11 @@ function rankGames(games: Game[]): string[] {
 
     if (f.spiked) {
       // Score on the clean pre-spike baseline only, flat growth, penalised.
-      const rate = median(f.avail);
+      // The rate is the median of the last three clean days, not the
+      // whole clean series: a growing game's whole-series median sits
+      // well below where it was heading when the spike hit, and a fading
+      // game's sits above it — the last three days are the current rate.
+      const rate = median(f.avail.slice(-3));
       const score = ((rate * 30) / need) * q * 0.7;
       smooth.push({ id: g.id, score });
       continue;
@@ -407,6 +414,41 @@ function rankGames(games: Game[]): string[] {
       .slice(0, Math.max(0, maxLen - newSlots))
       .concat(freshPicks)
       .slice(0, maxLen);
+  }
+  // Marginal swap (non-viral weeks only — in a viral week the list is
+  // already capped at 10 ranks, so a reserved slot costs nothing and
+  // the swap only churns picks): a reserved fresh slot must not
+  // displace a clearly stronger sustained grower. While a smooth pick
+  // left out of the list scores above the weakest fresh pick in it,
+  // swap the two (both scores are on the same ">= 1 means pick-worthy"
+  // scale). Fresh picks keep their slots whenever they are the stronger
+  // candidates.
+  if (maxLen < 10) {
+    const freshById = new Map(fresh.map((s) => [s.id, s.score]));
+    let swapped = true;
+    while (swapped) {
+      swapped = false;
+      const freshIn = picks.filter((id) => freshById.has(id));
+      if (freshIn.length === 0) break;
+      let weakest = freshIn[0];
+      for (const id of freshIn) {
+        if ((freshById.get(id) ?? 0) < (freshById.get(weakest) ?? 0)) weakest = id;
+      }
+      const weakScore = freshById.get(weakest) ?? 0;
+      let bestOut: string | null = null;
+      let bestOutScore = weakScore;
+      for (const s of smooth) {
+        if (s.score < MIN_SCORE || picks.includes(s.id)) continue;
+        if (s.score > bestOutScore) {
+          bestOut = s.id;
+          bestOutScore = s.score;
+        }
+      }
+      if (bestOut !== null) {
+        picks[picks.indexOf(weakest)] = bestOut;
+        swapped = true;
+      }
+    }
   }
   // Flat filler: viral weeks only, where the denominator is already
   // capped at 10 ranks, into slots that would otherwise stay empty.
