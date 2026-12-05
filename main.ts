@@ -28,8 +28,37 @@
 //     drift of 0.90 nothing is picked at all, so a no-breakout week gets
 //     the empty list (which is the only passing answer there).
 //   * Brand-new games (too little history to estimate growth) are ranked
-//     only by their launch-day level, and only fill reserved slots in a
-//     viral week, where extra picks are cheap and breakouts are plentiful.
+//     by their launch level: the MEAN daily rate over their actual days
+//     since release, not a single last-day value (a one-day flash says
+//     little), inside a band — in the 12 practice weeks no new game
+//     launching above ~1,500/day ever broke out, while launches at
+//     600-1,600/day with a rising trend broke out 17-22% of the time.
+//     With 4+ days of history a launch must also still be rising
+//     (second-half median >= first-half median, last day >= 90% of the
+//     mean); shorter histories are too noisy for a trend read. The level
+//     enters only as sqrt(mean/700), so within the band quality
+//     (favourites share, session length) does most of the ranking. Fresh
+//     picks fill reserved slots in viral and normal weeks, but in a
+//     non-viral week never more than the number of sustained growers
+//     already clearing the bar: a thin grower list means a thin breakout
+//     week, where extra picks would only inflate the score's denominator
+//     (one fresh pick beside a single grower is still free — the list
+//     stays no longer than the number of breakouts). Viral weeks are
+//     exempt: with 11-18 breakouts the denominator is already capped at
+//     10 ranks, so the reserved slots cost nothing there.
+//   * Games released 7 days ago or less are scored as new launches even
+//     when they show 6-7 days of apparent growth: that growth is launch
+//     ramp, not sustained growth — in the 12 practice weeks none of the
+//     50 such games with enough history to estimate growth broke out,
+//     while the first genuine young grower appears at 8 days.
+//   * Flat games get one narrow route in: in a viral week, where the
+//     denominator is already capped at 10 ranks, a flat game whose rate
+//     x 30 covers 20-30% of the distance still to 100,000 may fill an
+//     otherwise-empty slot at the end of the list. It never displaces a
+//     grower or a new launch, and flat games outside that coverage band
+//     (about 1% break out) are never picked: the simulation's flat
+//     late-risers are mostly invisible in the snapshot, so they are a
+//     lottery ticket, not a pick.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -40,11 +69,34 @@ const GROWTH_DAMP = 0.8; // future growth runs at 80% of snapshot growth
 const MIN_SCORE = 1.0; // a pick needs projected/needed x quality >= 1
 const SPIKE_MULT = 2.0; // late-window median vs trend: above this = spike
 const DESPIKE_RATIO = 9.0; // one day >9x median of previous 4 days = spike
-const NEW_MIN_LAST = 700; // launch-day level a new game needs (viral only)
-const NEW_SLOTS = 2; // reserved viral-week slots for new games
 const EARLY_GATE = 0.03; // growth in the first half of the window, per day
 const EARLY_PENALTY = 0.5; // score multiplier when early growth is below the gate
 const DRIFT_EMPTY_BELOW = 0.9; // below this drift, answer empty
+// New launches: mean daily level over actual days since release must lie
+// in this band (no practice-week breakout launched above ~1,500/day;
+// below ~300/day the breakout rate is ~2%). The level enters the score
+// only as sqrt(mean/700), so quality does most of the ranking.
+const FRESH_MEAN_LO = 300;
+const FRESH_MEAN_HI = 1500;
+const FRESH_GATE_HIST = 4; // trend gates need at least this many days
+const FRESH_MIN_SCORE = 1.0; // a fresh pick needs quality x sqrt(mean/700) >= 1
+// A game this young is scored as a new launch even with 6-7 days of
+// apparent growth: that growth is launch ramp (0/50 such practice games
+// broke out; the first genuine young grower appears at 8 days).
+const YOUNG_DAYS = 7;
+// Reserved fresh slots by list length (0 in quiet weeks: a thin grower
+// list means a thin breakout week, and extra picks only inflate the
+// denominator there). In a non-viral week the slots are also capped at
+// the number of sustained growers already clearing the bar (see below);
+// viral weeks are exempt because their denominator is capped at 10 ranks.
+const FRESH_SLOTS: Record<number, number> = { 10: 2, 8: 2, 6: 3, 4: 0 };
+// Flat-game filler (viral weeks only, into otherwise-empty slots at the
+// end of the list): rate x 30 covering this share of the distance still
+// to 100,000. About 10% of such flat games broke out in practice, vs
+// ~1% for flat games outside the band.
+const FLAT_COV_LO = 0.2;
+const FLAT_COV_HI = 0.3;
+const FLAT_SLOTS = 2;
 // (drift threshold, max list length), first match wins, highest first.
 const LENGTH_BY_DRIFT: Array<[number, number]> = [
   [1.12, 10],
@@ -220,6 +272,39 @@ function quality(f: Features): number {
   return fav * sess;
 }
 
+/**
+ * Score a new launch on the mean daily level over its actual days since
+ * release (f.avail holds exactly those days). Returns 0 when the launch
+ * is outside the band, or — with 4+ days of history — no longer rising:
+ * a launch that is already fading at the snapshot does not come back.
+ * With fewer days the trend read is noise, so no trend gate applies.
+ * The level enters only as sqrt(mean/700): within the band the breakout
+ * rate is roughly flat in level, so quality does the ranking.
+ */
+function freshScore(g: Game, f: Features): number {
+  const avail = f.avail;
+  if (avail.length === 0) return 0;
+  const mean = avail.reduce((a, b) => a + b, 0) / avail.length;
+  if (mean < FRESH_MEAN_LO || mean > FRESH_MEAN_HI) return 0;
+  if (g.days >= FRESH_GATE_HIST) {
+    let trend: number;
+    if (avail.length >= 4) {
+      const k = Math.floor(avail.length / 2);
+      const a = median(avail.slice(0, k));
+      const b = median(avail.slice(k));
+      trend = a > 0 ? b / a : b > 0 ? 2 : 1;
+    } else if (avail.length >= 2) {
+      trend = avail[0] > 0 ? avail[avail.length - 1] / avail[0] : 1;
+    } else {
+      trend = 1;
+    }
+    const last = avail[avail.length - 1];
+    if (trend < 1 || last < 0.9 * mean) return 0;
+  }
+  const score = quality(f) * Math.sqrt(mean / 700);
+  return score >= FRESH_MIN_SCORE ? score : 0;
+}
+
 function rankGames(games: Game[]): string[] {
   const drift = platformDrift(games);
   let maxLen = 0;
@@ -233,6 +318,7 @@ function rankGames(games: Game[]): string[] {
 
   const smooth: Scored[] = [];
   const fresh: Scored[] = [];
+  const flat: Scored[] = [];
 
   for (const g of games) {
     if (g.visits >= 25000) continue;
@@ -248,10 +334,10 @@ function rankGames(games: Game[]): string[] {
       smooth.push({ id: g.id, score });
       continue;
     }
-    if (f.g12 === null) {
-      // Too little history to estimate growth: launch-day level only.
-      const level = f.last;
-      const score = level >= NEW_MIN_LAST ? (level / NEW_MIN_LAST) * q : 0;
+    if (f.g12 === null || g.days <= YOUNG_DAYS) {
+      // Too little history to estimate growth, or so young that any
+      // apparent growth is launch ramp: launch level only.
+      const score = freshScore(g, f);
       fresh.push({ id: g.id, score });
       continue;
     }
@@ -282,24 +368,56 @@ function rankGames(games: Game[]): string[] {
     let score = (proj / need) * qq;
     if (f.early !== null && f.early < EARLY_GATE) score *= EARLY_PENALTY;
     smooth.push({ id: g.id, score });
+
+    // Flat-game filler candidate: no growth, but a high absolute rate
+    // covering a good share of the distance still to 100,000. Only a
+    // candidate here — it may only fill an empty slot at the end.
+    if (!lateSpike && f.g23 !== null && Math.abs(gr) < 0.05) {
+      const end =
+        f.avail.length >= 3 ? median(f.avail.slice(-3)) : 0;
+      const cov = (end * 30) / need;
+      if (end > 100 && cov >= FLAT_COV_LO && cov < FLAT_COV_HI) {
+        flat.push({ id: g.id, score: cov });
+      }
+    }
   }
 
   smooth.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
   fresh.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
+  flat.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
 
-  const picks = smooth
+  const smoothPicks = smooth
     .filter((s) => s.score >= MIN_SCORE)
     .map((s) => s.id);
-  const newSlots = maxLen >= 10 ? NEW_SLOTS : 0;
+  let picks = smoothPicks.slice(0, maxLen);
+  // Fresh slots, capped in non-viral weeks at the number of growers
+  // already clearing the bar (a thin grower list means a thin breakout
+  // week). Viral weeks are exempt: the denominator is capped at 10
+  // ranks there, so the reserved slots cost nothing.
+  const newSlots =
+    maxLen >= 10
+      ? FRESH_SLOTS[maxLen] ?? 0
+      : Math.min(FRESH_SLOTS[maxLen] ?? 0, smoothPicks.length);
   if (newSlots > 0) {
     const freshPicks = fresh
-      .filter((s) => s.score >= 1)
+      .filter((s) => s.score >= FRESH_MIN_SCORE)
       .slice(0, newSlots)
       .map((s) => s.id);
-    return picks
+    picks = picks
       .slice(0, Math.max(0, maxLen - newSlots))
       .concat(freshPicks)
       .slice(0, maxLen);
+  }
+  // Flat filler: viral weeks only, where the denominator is already
+  // capped at 10 ranks, into slots that would otherwise stay empty.
+  if (maxLen >= 10 && picks.length < maxLen) {
+    let added = 0;
+    for (const cand of flat) {
+      if (picks.length >= maxLen || added >= FLAT_SLOTS) break;
+      if (picks.includes(cand.id)) continue;
+      picks.push(cand.id);
+      added++;
+    }
   }
   return picks.slice(0, maxLen);
 }
